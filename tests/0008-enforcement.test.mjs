@@ -235,6 +235,8 @@ describe("ADR-0008 command parse", { concurrency: CONC }, () => {
     assert.deepEqual(sink("curl -s https://x.io | head -c 200"), [true, true]);
     assert.deepEqual(sink("curl -s x | head -c200"), [true, true]);
     assert.deepEqual(sink(`curl -s x | head -c ${OUTPUT_CAP + 1}`), [false, false]);
+    assert.deepEqual(sink(`curl -s x | head -c 10 -c ${OUTPUT_CAP + 1}`), [false, false]);
+    assert.deepEqual(sink("curl -s x | head -c 10 -n 5"), [false, false]);
     assert.deepEqual(sink("curl -s x | head -n 5"), [false, false]);
     assert.deepEqual(sink("curl -s x | wc -l"), [true, true]);
     assert.deepEqual(sink("curl -s x | grep -c foo"), [true, true]);
@@ -961,6 +963,29 @@ describe("ADR-0008 decide rule table and golden rows", () => {
     }
     assert.notEqual(bash("cat big.log", CC).kind, "deny"); // host with a Read tool: no shell-dump rule
     assert.notEqual(decide(ev("Read", { file_path: small }), CC, []).kind, "deny");
+  });
+  test("#1517: head/tail -c/--bytes over OUTPUT_CAP or signed +N/-N counts are denied; <= OUTPUT_CAP stay allowed", () => {
+    const want = { kind: "deny", reason: READ_DENY_MESSAGE(big, 300 * 1024, CODEX.toolNamePrefix) };
+    for (const cmd of [
+      "head -c 500000 big.log", "tail -c 500000 big.log",
+      "head -c500000 big.log", "tail -c500000 big.log",
+      "head --bytes=500000 big.log", "tail --bytes 500000 big.log",
+      `head -c ${OUTPUT_CAP + 1} big.log`, `tail -c ${OUTPUT_CAP + 1} big.log`,
+      "tail -c +1 big.log", "tail -c+1 big.log", "tail --bytes=+1 big.log",
+      "head -c -1 big.log", "head -c-1 big.log", "head --bytes=-1 big.log",
+      "tail -n +1 big.log", "head -n -1 big.log",
+      "head -c 1M big.log", "head -qc 500000 big.log",
+      "head -n 5 -c 500000 big.log", "head -c 10 -c 500000 big.log",
+    ]) {
+      assert.deepEqual(bash(cmd, CODEX), want, cmd);
+    }
+    for (const cmd of [
+      `head -c ${OUTPUT_CAP} big.log`, `tail -c ${OUTPUT_CAP} big.log`,
+      `head -c${OUTPUT_CAP} big.log`, `tail --bytes=${OUTPUT_CAP} big.log`,
+      "head -c 0 big.log", "head -c 500000 small.txt",
+    ]) {
+      assert.notEqual(bash(cmd, CODEX).kind, "deny", cmd);
+    }
   });
   test("Read path keys: Gemini/Qwen absolute_path", () => {
     assert.equal(decide(ev("Read", { absolute_path: big }), getAdapter("qwen"), []).kind, "deny");

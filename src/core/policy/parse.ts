@@ -43,6 +43,8 @@ const OUTPUT_FLAGS: Readonly<Record<string, { short: string; long: string }>> = 
 const SINK = Object.freeze({ head: "head", wc: "wc", grep: "grep", jq: "jq" });
 const HEAD_BYTES = "-c";
 const HEAD_BYTES_LONG = "--bytes";
+const HEAD_LINES = "-n";
+const HEAD_LINES_LONG = "--lines";
 const GREP_COUNT_SHORT = "c";
 const GREP_COUNT_LONG = "--count";
 
@@ -90,15 +92,25 @@ function allDigits(s: string): boolean {
 }
 
 function headBounded(args: readonly string[]): boolean {
+  let bounded = false;
   for (let k = 0; k < args.length; k++) {
     const a = args[k];
+    if (a === LONG_OPT) break;
     let n: string | undefined;
-    if (a === HEAD_BYTES || a === HEAD_BYTES_LONG) n = args[k + 1];
+    if (a === HEAD_BYTES || a === HEAD_BYTES_LONG) { n = args[k + 1]; k++; }
     else if (a.startsWith(HEAD_BYTES_LONG + OPT_VALUE)) n = a.slice(HEAD_BYTES_LONG.length + OPT_VALUE.length);
     else if (a.startsWith(HEAD_BYTES) && !a.startsWith(LONG_OPT)) n = a.slice(HEAD_BYTES.length);
-    if (n !== undefined) return allDigits(n) && Number(n) <= OUTPUT_CAP;
+    else if (a === HEAD_LINES || a === HEAD_LINES_LONG) { bounded = false; k++; continue; }
+    else if (a.startsWith(HEAD_LINES_LONG + OPT_VALUE) || (a.startsWith(HEAD_LINES) && !a.startsWith(LONG_OPT))) {
+      bounded = false;
+      continue;
+    } else if (a.startsWith(OPT) && !a.startsWith(LONG_OPT) && allDigits(a.slice(OPT.length))) {
+      bounded = false;
+      continue;
+    } else continue;
+    bounded = n !== undefined && allDigits(n) && Number(n) <= OUTPUT_CAP;
   }
-  return false;
+  return bounded;
 }
 
 function grepCounts(args: readonly string[]): boolean {

@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 import {
   BUILD_COMMANDS, CURL_COMMANDS, CURL_DUMP_HEADER_FLAG, CURL_SILENT_FLAGS, CURL_VERBOSE_FLAGS,
   DENY_EXEC_TOOL, DENY_INTENT_DEFAULT, DENY_PREFIX, DENY_RUN_HERE_LINE, DENY_TOOL_LABEL, DENY_WEBFETCH_JOIN,
-  DENY_WEBFETCH_TOOLS, DENY_WHAT, DENY_WHAT_SUFFIX, DUMP_COUNT_COMMANDS, DUMP_COUNT_FLAGS, FETCH_CALL, FETCH_QUOTES,
+  DENY_WEBFETCH_TOOLS, DENY_WHAT, DENY_WHAT_SUFFIX, DUMP_BYTE_FLAGS, DUMP_COUNT_COMMANDS, DUMP_COUNT_FLAGS, FETCH_CALL, FETCH_QUOTES,
   HTTP_SCHEME, INLINE_HTTP_CALLS, JQ_COMMAND, JQ_WHITELIST, NEVER_DENY_HOSTS,
   OUTPUT_CAP, PARSE_ERROR_DENY_LINE, prefixToolNames, POLICY_UNREADABLE_LINE, POLICY_UNREADABLE_WARNING,
   READ_PATH_KEYS, READ_PATH_LIST_KEY, REQUIRE_SECURITY_ENV, SED_COMMAND, SED_QUIET_FLAGS, SHELL_DUMP_COMMANDS, SHELL_FAMILY,
@@ -390,13 +390,42 @@ function psShellDump(ev: CanonicalHookEvent, cmd: string, row: AdapterRow, root:
 
 const allDigits = (s: string): boolean => s !== "" && [...s].every((ch) => ch >= "0" && ch <= "9");
 
-/** head/tail count bound in any form: -n N, -nN, -cN, --lines=N, --bytes=N, -N. Returns words to skip, or -1. */
-function countFlag(a: string): number {
-  if (has(DUMP_COUNT_FLAGS, a)) return 1;
-  for (const f of DUMP_COUNT_FLAGS) {
-    if (f.startsWith(LONG_OPT) ? a.startsWith(f + OPT_VALUE) : a.startsWith(f)) return 0;
+/** head/tail count bound in any form: -n N, -nN, -c N, -cN, --lines=N, --bytes=N, -N (and short clusters like -qc N).
+ *  Byte bounds (-c/--bytes) require an unsigned integer <= OUTPUT_CAP; line bounds require an unsigned integer.
+ *  Returns words to skip and whether the count bounds output, or null if not a count flag. */
+function countFlag(args: readonly string[], k: number): { skip: number; bounded: boolean } | null {
+  const a = args[k];
+  let flag: string | undefined;
+  let value: string | undefined;
+  let skip = 0;
+  if (has(DUMP_COUNT_FLAGS, a)) {
+    flag = a;
+    value = args[k + 1];
+    skip = 1;
+  } else if (a.startsWith(LONG_OPT)) {
+    for (const f of DUMP_COUNT_FLAGS) {
+      if (f.startsWith(LONG_OPT) && a.startsWith(f + OPT_VALUE)) {
+        flag = f;
+        value = a.slice(f.length + OPT_VALUE.length);
+        break;
+      }
+    }
+  } else if (a.startsWith(OPT)) {
+    if (allDigits(a.slice(OPT.length))) return { skip: 0, bounded: true };
+    for (let i = OPT.length; i < a.length; i++) {
+      const candidate = OPT + a.charAt(i);
+      if (has(DUMP_COUNT_FLAGS, candidate)) {
+        flag = candidate;
+        if (i + 1 < a.length) value = a.slice(i + 1);
+        else { value = args[k + 1]; skip = 1; }
+        break;
+      }
+    }
   }
-  return a.startsWith(OPT) && allDigits(a.slice(OPT.length)) ? 0 : -1;
+  if (flag === undefined) return null;
+  const isUnsigned = value !== undefined && allDigits(value);
+  const bounded = isUnsigned && (!has(DUMP_BYTE_FLAGS, flag) || Number(value) <= OUTPUT_CAP);
+  return { skip, bounded };
 }
 
 /** `sed -n` script: `N,Mp` / `Np` is a range (bounded), `p` prints all, anything else is a search, not a dump. */
@@ -418,8 +447,8 @@ function dumpTarget(name: string, args: readonly string[]): { file: string; boun
   for (let k = 0; k < args.length; k++) {
     const a = args[k];
     if (has(DUMP_COUNT_COMMANDS, name)) {
-      const skip = countFlag(a);
-      if (skip >= 0) { bounded = true; k += skip; continue; }
+      const flag = countFlag(args, k);
+      if (flag !== null) { bounded = flag.bounded; k += flag.skip; continue; }
     }
     if (name === SED_COMMAND && has(SED_QUIET_FLAGS, a)) { quietSed = true; continue; }
     if (name === SED_COMMAND && has(SED_SCRIPT_FLAGS, a)) { script = args[k + 1]; k++; continue; }
